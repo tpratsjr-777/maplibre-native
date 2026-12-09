@@ -373,7 +373,7 @@ std::unique_ptr<RenderTree> RenderOrchestrator::createRenderTree(
     // (RenderTerrain::computeMeshCover), so keep the nearest few per mesh tile, measured from
     // the same point. The DEM source keeps its own cover.
     const size_t coverTileLimit = terrainEnabled ? terrainLoadBudget(updateParameters->terrainLoadMode).maxMeshTiles *
-                                                       RenderTerrain::sourceTilesPerMeshTile
+                                                       RenderTerrain::sourceTilesPerMeshTileNow()
                                                  : 0;
     tileParameters.coverTileLimitOrigin = RenderTerrain::meshTileCapOrigin(updateParameters->transformState);
 

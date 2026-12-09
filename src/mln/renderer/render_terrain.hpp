@@ -203,6 +203,14 @@ public:
     /// Tiles a source may cover per tile of the mesh-tile cap (TileParameters::coverTileLimit).
     static constexpr size_t sourceTilesPerMeshTile = 4;
 
+    /// EXPERIMENT (Alpturn): the three caps above, each overridable for a run with an environment
+    /// variable, to measure memory against them on a device without a rebuild:
+    /// MLN_TERRAIN_SOURCE_TILES_PER_MESH_TILE, MLN_TERRAIN_FULL_SIZE_DRAPE_NEAREST and
+    /// MLN_TERRAIN_FULL_SIZE_DRAPE_MAX. Unset, or not a number, keeps the constant.
+    static size_t sourceTilesPerMeshTileNow();
+    static size_t fullSizeDrapeNearestNow();
+    static size_t fullSizeDrapeMaxNow();
+
     /// The most mesh tiles a frame may have (computeMeshCover; 0 = no limit): `modeCap`
     /// (TerrainLoadBudget::maxMeshTiles), or twice that for a view whose cover has one zoom
     /// (`oneZoom`: no level of detail, the pitch at or under the threshold) and whose top edge is

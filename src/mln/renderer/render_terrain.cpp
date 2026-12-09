@@ -200,17 +200,42 @@ std::set<UnwrappedTileID> RenderTerrain::fullSizeDrapeTilesOf(const std::set<Unw
     std::set<UnwrappedTileID> full;
     size_t taken = 0;
     for (const auto& id : candidates) {
-        if (taken == nearest) break;
+        if (taken >= std::min(nearest, fullSizeDrapeNearestNow())) break;
         if (isFinest(id)) {
             full.insert(id);
             ++taken;
         }
     }
     for (const auto& id : candidates) {
-        if (full.size() >= fullSizeDrapeMax) break;
+        if (full.size() >= fullSizeDrapeMaxNow()) break;
         if (hadFullSize.contains(id)) full.insert(id);
     }
     return full;
+}
+
+namespace {
+size_t capFromEnvironment(const char* name, size_t fallback) {
+    const char* value = std::getenv(name);
+    if (!value || !*value) return fallback;
+    char* end = nullptr;
+    const unsigned long parsed = std::strtoul(value, &end, 10);
+    return end && *end == '\0' ? static_cast<size_t>(parsed) : fallback;
+}
+} // namespace
+
+size_t RenderTerrain::sourceTilesPerMeshTileNow() {
+    static const size_t cap = capFromEnvironment("MLN_TERRAIN_SOURCE_TILES_PER_MESH_TILE", sourceTilesPerMeshTile);
+    return cap;
+}
+
+size_t RenderTerrain::fullSizeDrapeNearestNow() {
+    static const size_t cap = capFromEnvironment("MLN_TERRAIN_FULL_SIZE_DRAPE_NEAREST", fullSizeDrapeNearest);
+    return cap;
+}
+
+size_t RenderTerrain::fullSizeDrapeMaxNow() {
+    static const size_t cap = capFromEnvironment("MLN_TERRAIN_FULL_SIZE_DRAPE_MAX", fullSizeDrapeMax);
+    return cap;
 }
 
 RenderTerrain::DrapeSizes RenderTerrain::drapeSizesFor(MapMode mode,
