@@ -22,7 +22,7 @@ jobs:
       - name: Build XCFramework
         run: |
           bazel build --compilation_mode=opt --//:renderer=metal --//:plugins=false \
-            "--features=dead_strip,thin_lto" --objc_enable_binary_stripping \
+            "--features=dead_strip,thin_lto" \
             "//platform/ios:MapLibre.dynamic" --embed_label=maplibre_ios_"$(cat VERSION)"
           cp "$(bazel info --compilation_mode=opt bazel-bin)/platform/ios/MapLibre.dynamic.xcframework.zip" "$GITHUB_WORKSPACE/MapLibre.dynamic.xcframework.zip"
 
