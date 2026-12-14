@@ -1,0 +1,39 @@
+name: alpturn-ios-xcframework
+
+# Compila la biblioteca de iOS (dinámica, Metal) de esta rama para probar el relieve 3D.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'alpturn/**'
+
+jobs:
+  build:
+    runs-on: macos-26
+    defaults:
+      run:
+        working-directory: platform/ios
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+
+      - name: Build XCFramework
+        run: |
+          bazel build --compilation_mode=opt --//:renderer=metal --//:plugins=false \
+            "--features=dead_strip,thin_lto" --objc_enable_binary_stripping \
+            "//platform/ios:MapLibre.dynamic" --embed_label=maplibre_ios_"$(cat VERSION)"
+          cp "$(bazel info --compilation_mode=opt bazel-bin)/platform/ios/MapLibre.dynamic.xcframework.zip" "$GITHUB_WORKSPACE/MapLibre.dynamic.xcframework.zip"
+
+      - name: Add license
+        working-directory: .
+        run: |
+          chmod +w MapLibre.dynamic.xcframework.zip
+          zip MapLibre.dynamic.xcframework.zip LICENSE.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xcframework
+          path: MapLibre.dynamic.xcframework.zip
+          retention-days: 14
