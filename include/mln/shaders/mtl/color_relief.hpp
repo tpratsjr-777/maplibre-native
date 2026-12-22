@@ -92,9 +92,10 @@ FragmentStage vertex vertexMain(thread const VertexStage vertx [[stage_in]],
     };
 }
 
-// Function to convert terrain-RGB encoded elevation value to meters
-float getElevation(float2 coord, texture2d<float, access::sample> image, sampler image_sampler, float4 unpack) {
-    float4 data = image.sample(image_sampler, coord) * 255.0;
+// Function to convert terrain-RGB encoded elevation value to meters, from one DEM texel read
+// without filtering (texel indices, not normalized coordinates).
+float getElevationTexel(int2 texel, texture2d<float, access::sample> image, float4 unpack) {
+    float4 data = image.read(uint2(texel)) * 255.0;
     data.a = -1.0;
     return dot(data, unpack);
 }
@@ -110,6 +111,43 @@ float getElevationStop(int stop, int color_ramp_size, texture2d<float, access::s
 // Function to get the color value at a specific color ramp stop
 float4 getColorStop(int stop, int color_ramp_size, texture2d<float, access::sample> colorStops, sampler color_sampler) {
     return colorStops.read(uint2(stop, 0));
+}
+
+// Color of the ramp at one elevation (premultiplied, like the color stops: mln::Color is premultiplied).
+float4 getRampColor(float el,
+                    int color_ramp_size,
+                    texture2d<float, access::sample> elevationStops,
+                    sampler elevation_stops_sampler,
+                    texture2d<float, access::sample> colorStops,
+                    sampler color_stops_sampler) {
+    // Binary search to find surrounding elevation stops (l and r indices)
+    int r = color_ramp_size - 1;
+    int l = 0;
+
+    while (r - l > 1) {
+        int m = (r + l) / 2;
+        float el_m = getElevationStop(m, color_ramp_size, elevationStops, elevation_stops_sampler);
+
+        if (el < el_m) {
+            r = m;
+        } else {
+            l = m;
+        }
+    }
+
+    // Get the elevation values and colors at the stops
+    float el_l = getElevationStop(l, color_ramp_size, elevationStops, elevation_stops_sampler);
+    float el_r = getElevationStop(r, color_ramp_size, elevationStops, elevation_stops_sampler);
+
+    float4 color_l = getColorStop(l, color_ramp_size, colorStops, color_stops_sampler);
+    float4 color_r = getColorStop(r, color_ramp_size, colorStops, color_stops_sampler);
+
+    // Interpolate color based on elevation
+    // Guard against division by zero when el_r == el_l
+    float denom = el_r - el_l;
+    float t = (abs(denom) < 0.0001) ? 0.0 : clamp((el - el_l) / denom, 0.0, 1.0);
+
+    return mix(color_l, color_r, t);
 }
 
 half4 fragment fragmentMain(FragmentStage in [[stage_in]],
@@ -128,42 +166,52 @@ half4 fragment fragmentMain(FragmentStage in [[stage_in]],
 
     device const ColorReliefTilePropsUBO& tileProps = tilePropsVector[uboIndex];
 
-    // 1. Get elevation at this pixel from DEM
-    float el = getElevation(in.pos, image, image_sampler, tileProps.unpack);
+    // Bilinear filter done by hand. The DEM texture is shared and keeps its linear filter
+    // (hillshade, terrain), so the four neighbouring texels are read unfiltered here, with the
+    // same footprint as the hardware linear filter with clamp-to-edge: texel centres at
+    // (i + 0.5) / size, indices clamped to the texture. The 2 px DEM border holds the
+    // neighbouring tiles' data, so tile edges blend across tiles exactly as before.
+    // Real texture size (= tileProps.dimension, the DEM stride), as the hardware filter uses.
+    const int2 size = int2(image.get_width(), image.get_height());
+    const float2 f = in.pos * float2(size) - 0.5;
+    const float2 f0 = floor(f);
+    const float2 w = f - f0;
+    const int2 maxIndex = size - 1;
+    const int2 i00 = clamp(int2(f0), int2(0), maxIndex);
+    const int2 i11 = clamp(int2(f0) + 1, int2(0), maxIndex);
+    const int2 i10 = int2(i11.x, i00.y);
+    const int2 i01 = int2(i00.x, i11.y);
 
-    // 2. Binary search to find surrounding elevation stops (l and r indices)
-    int r = tileProps.color_ramp_size - 1;
-    int l = 0;
+    const float el00 = getElevationTexel(i00, image, tileProps.unpack);
+    const float el10 = getElevationTexel(i10, image, tileProps.unpack);
+    const float el01 = getElevationTexel(i01, image, tileProps.unpack);
+    const float el11 = getElevationTexel(i11, image, tileProps.unpack);
 
-    // Perform binary search
-    while (r - l > 1) {
-        int m = (r + l) / 2;
-        float el_m = getElevationStop(m, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler);
+    const float4 c00 = getRampColor(el00, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler,
+                                    colorStops, color_stops_sampler);
+    const float4 c10 = getRampColor(el10, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler,
+                                    colorStops, color_stops_sampler);
+    const float4 c01 = getRampColor(el01, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler,
+                                    colorStops, color_stops_sampler);
+    const float4 c11 = getRampColor(el11, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler,
+                                    colorStops, color_stops_sampler);
 
-        if (el < el_m) {
-            r = m;
-        } else {
-            l = m;
-        }
+    float4 color;
+    if (min(min(c00.a, c10.a), min(c01.a, c11.a)) >= 0.999) {
+        // All four texels map to opaque colors: interpolate the ELEVATION and go through the
+        // ramp once, as with a filtered read. Contours inside the data stay sharp when
+        // overzoomed.
+        const float el = mix(mix(el00, el10, w.x), mix(el01, el11, w.x), w.y);
+        color = getRampColor(el, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler,
+                             colorStops, color_stops_sampler);
+    } else {
+        // Some texel maps to a (partly) transparent color, e.g. a "no data" value: interpolate
+        // the four premultiplied COLORS instead. Interpolating the elevation there would run
+        // through every stop between the two values and draw 1 px stripes of unrelated colors.
+        color = mix(mix(c00, c10, w.x), mix(c01, c11, w.x), w.y);
     }
-
-    // 3. Get the elevation values and colors at the stops
-    float el_l = getElevationStop(l, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler);
-    float el_r = getElevationStop(r, tileProps.color_ramp_size, elevationStops, elevation_stops_sampler);
-
-    float4 color_l = getColorStop(l, tileProps.color_ramp_size, colorStops, color_stops_sampler);
-    float4 color_r = getColorStop(r, tileProps.color_ramp_size, colorStops, color_stops_sampler);
-
-    // 4. Interpolate color based on elevation
-    // Guard against division by zero when el_r == el_l
-    float denom = el_r - el_l;
-    float t = (abs(denom) < 0.0001) ? 0.0 : clamp((el - el_l) / denom, 0.0, 1.0);
-
-    thread half4 fragColor;
-    float4 color = mix(color_l, color_r, t);
     color *= props.opacity;
-    fragColor = half4(color);
-    return fragColor;
+    return half4(color);
 }
 )";
 };
